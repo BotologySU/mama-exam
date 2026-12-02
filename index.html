@@ -81,6 +81,7 @@ header .grow{flex:1;min-width:0}
 .btn:disabled{opacity:.45;cursor:default}
 .btns{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}
 .opts-row{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+#acctNum{font:inherit;font-size:20px;width:100%;box-sizing:border-box;border:1.5px solid var(--line);background:var(--bg);color:var(--ink);border-radius:12px;padding:12px;direction:ltr;text-align:center}
 textarea{font:inherit;font-size:16px;width:100%;box-sizing:border-box;border:1.5px solid var(--line);background:var(--bg);color:var(--ink);border-radius:12px;padding:10px;direction:ltr;text-align:left;overflow-wrap:anywhere;resize:vertical}
 label.sw{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:.95em}
 label.sw input{width:1.15em;height:1.15em;accent-color:var(--primary)}
@@ -156,6 +157,11 @@ select{font:inherit;border:1.5px solid var(--line);background:var(--bg);color:va
         <div><div class="k">نسبة الصح</div><div class="v" id="sAcc">—</div></div>
         <div><div class="k">في أخطائي</div><div class="v" id="sMist">٠</div></div>
       </div>
+    </section>
+
+    <section class="panel" id="acctPanel" hidden>
+      <h2>حسابك</h2>
+      <div id="acctBox" class="ex"></div>
     </section>
 
     <section class="panel">
@@ -252,7 +258,7 @@ let Q=[],mistakes=new Set(store.get('mist',[])),favs=new Set(store.get('fav',[])
 let F=Object.assign({group:null,secs:[],type:'all',lv:'all'},store.get('filters',{}));
 let S=Object.assign({mode:'auto',accent:'green',size:'m'},store.get('look',{}));
 const grp=s=>s.split(':')[0].trim();
-function save(){store.set('mist',[...mistakes]);store.set('fav',[...favs]);store.set('done',done);store.set('filters',F)}
+function save(){store.set('mist',[...mistakes]);store.set('fav',[...favs]);store.set('done',done);store.set('filters',F);stamp()}
 
 /* ---------- look */
 function applyLook(){const r=document.documentElement;
@@ -303,7 +309,80 @@ function stats(){
 function refresh(){save();renderFilters();stats()}
 ['exN','skipDone'].forEach(id=>$(id).onchange=renderFilters);
 function restoreReset(){$('resetBox').innerHTML='<button class="btn plain" id="reset" type="button" style="align-items:center">ابدئي من الأول (امسحي التقدم)</button>';bindReset()}
-function bindReset(){$('reset').onclick=()=>{const b=$('resetBox');b.innerHTML='<div class="confirm"><p class="small" style="color:var(--bad)">هيتمسح كل التقدم والأخطاء والمحفوظ. متأكدة؟</p><div class="row"><button class="btn warn" type="button" id="rYes" style="align-items:center">أيوه امسحي</button><button class="btn plain" type="button" id="rNo" style="align-items:center">لأ</button></div></div>';$('rYes').onclick=()=>{done={};mistakes.clear();favs.clear();save();restoreReset();refresh()};$('rNo').onclick=restoreReset}}
+function bindReset(){$('reset').onclick=()=>{const b=$('resetBox');b.innerHTML='<div class="confirm"><p class="small" style="color:var(--bad)">هيتمسح كل التقدم والأخطاء والمحفوظ، ومن حسابك على كل الأجهزة. متأكدة؟</p><div class="row"><button class="btn warn" type="button" id="rYes" style="align-items:center">أيوه امسحي</button><button class="btn plain" type="button" id="rNo" style="align-items:center">لأ</button></div></div>';$('rYes').onclick=()=>{acctReset();done={};mistakes.clear();favs.clear();save();restoreReset();refresh()};$('rNo').onclick=restoreReset}}
+
+/* ---------- account: progress kept online under a hash of the phone number.
+   One number per question = time*16 + bits (done ok 1, done wrong 2, mistake 4, saved 8); the newest wins. r = time of the last reset. */
+const DB='https://mama-exam-default-rtdb.europe-west1.firebasedatabase.app/u/';
+let A=store.get('acct',null),sy=store.get('sy',{}),srv={},lastPull=0,syncing=false,again=false,syT=null,syState='';
+const nowS=()=>Math.floor(Date.now()/1000);
+const bitsOf=id=>(id in done?(done[id]?1:2):0)|(mistakes.has(id)?4:0)|(favs.has(id)?8:0);
+function setBits(id,b){if(b&3)done[id]=(b&3)===1;else delete done[id];b&4?mistakes.add(id):mistakes.delete(id);b&8?favs.add(id):favs.delete(id)}
+function stamp(){if(!A||!Q.length)return;let ch=false;const n=Math.max(nowS(),A.r+1);
+  Q.forEach(q=>{const b=bitsOf(q.id),o=sy[q.id]||0;if(b!==o%16){sy[q.id]=Math.max(n,Math.floor(o/16)+1)*16+b;ch=true}});
+  if(ch){store.set('sy',sy);clearTimeout(syT);syT=setTimeout(sync,1500)}}
+function acctReset(){if(!A)return;let m=nowS();for(const k in sy)m=Math.max(m,Math.floor(sy[k]/16));A.r=m;sy={};store.set('acct',A);store.set('sy',sy);clearTimeout(syT);syT=setTimeout(()=>sync(true),50)}
+async function api(id,path,body){const c=new AbortController(),t=setTimeout(()=>c.abort(),15000);
+  try{const r=await fetch(DB+id+path+'.json',body?{method:'PATCH',body:JSON.stringify(body),signal:c.signal}:{signal:c.signal,cache:'no-store'});if(!r.ok)throw Error(r.status);return await r.json()}finally{clearTimeout(t)}}
+function absorb(rem){srv=(rem&&rem.q)||{};const rr=(rem&&rem.r)||0;
+  if(rr>A.r){A.r=rr;for(const k in sy)if(Math.floor(sy[k]/16)<=rr)sy[k]=0}
+  for(const k in srv)if(srv[k]>(sy[k]||0)&&Math.floor(srv[k]/16)>A.r)sy[k]=srv[k];
+  Q.forEach(q=>{const b=(sy[q.id]||0)%16;if(b!==bitsOf(q.id))setBits(q.id,b)});
+  for(const k in sy)if(!sy[k])delete sy[k];
+  store.set('acct',A);store.set('sy',sy);store.set('mist',[...mistakes]);store.set('fav',[...favs]);store.set('done',done);return rr}
+async function sync(force){if(!A||!Q.length)return;if(syncing){again=true;return}
+  syncing=true;const id=A.id;setSt('بيتحفظ…');
+  try{
+    if(force===true||Date.now()-lastPull>30000){const rem=await api(id,'');if(!A||A.id!==id)return;
+      const rr=absorb(rem);lastPull=Date.now();
+      if(A.r>rr){const q={...sy};await api(id,'',{r:A.r,q:Object.keys(q).length?q:null});srv=q}
+      if(!$('home').hidden){renderFilters();stats()}}
+    const up={};for(const k in sy)if(sy[k]>(srv[k]||0))up[k]=sy[k];
+    if(Object.keys(up).length){await api(id,'/q',up);Object.assign(srv,up)}
+    if(A&&A.id===id)setSt('محفوظ على حسابك ✓')}
+  catch(e){if(A&&A.id===id)setSt('مفيش نت دلوقتي. الحل محفوظ على الجهاز وهيتبعت لوحده لما النت يرجع.')}
+  finally{syncing=false;if(again){again=false;clearTimeout(syT);syT=setTimeout(sync,500)}}}
+function setSt(t){syState=t;const e=$('acctSt');if(e)e.textContent=t}
+function cleanNum(t){let n=t.replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[۰-۹]/g,d=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/\D/g,'').replace(/^00/,'');
+  if(/^201\d{9}$/.test(n))n=n.slice(1);if(/^1[0125]\d{8}$/.test(n))n='0'+n;
+  return (n.startsWith('01')?n.length===11:n.length>=8&&n.length<=15)?n:null}
+async function numId(n){const e=new TextEncoder(),k=await crypto.subtle.importKey('raw',e.encode(n),'PBKDF2',false,['deriveBits']);
+  const b=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:e.encode('mama-exam-v1'),iterations:200000},k,256);
+  return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')}
+function renderAcct(){const b=$('acctBox');b.innerHTML='';
+  if(A){const st=mk('p','small',syState);st.id='acctSt';st.setAttribute('role','status');
+    const o=mk('button','btn plain','خروج أو تغيير الرقم');
+    o.onclick=()=>{o.hidden=true;const c=mk('div','confirm'),y=mk('button','btn plain','غيّري الرقم وخلي الحل على الجهاز'),w=mk('button','btn warn','اخرجي وامسحي الحل من الجهاز ده'),n=mk('button','btn plain','رجوع');
+      const m=mk('p','small','الحل المحفوظ على الحساب مش هيتمسح.');
+      const out=()=>{A=null;sy={};srv={};lastPull=0;clearTimeout(syT);store.set('acct',null);store.set('sy',sy);renderAcct();refresh()};
+      y.onclick=out;n.onclick=renderAcct;
+      w.onclick=async()=>{w.disabled=true;while(syncing)await new Promise(r=>setTimeout(r,200));await sync(true);
+        if(Object.keys(sy).some(k=>sy[k]>(srv[k]||0))||!lastPull||syState.startsWith('مفيش')){m.textContent='مفيش نت دلوقتي، ومش هنمسح حاجة قبل ما تتحفظ على الحساب. جربي تاني لما النت يرجع.';w.disabled=false;return}
+        done={};mistakes.clear();favs.clear();A=null;out()};
+      c.append(m,y,w,n);b.append(c)};
+    b.append(mk('p','','داخلة بالرقم اللي آخره '+AR(A.tail)),st,o);return}
+  const i=mk('input');i.id='acctNum';i.type='tel';i.inputMode='tel';i.autocomplete='tel';i.placeholder='01xxxxxxxxx';i.setAttribute('aria-label','رقم الموبايل');
+  const g=mk('button','btn','دخول'),o=mk('div','ex');o.setAttribute('role','status');
+  const bad=t=>{o.innerHTML='';const p=mk('p','small',t);p.style.color='var(--bad)';o.append(p)};
+  i.oninput=()=>{o.innerHTML=''};i.onkeydown=e=>{if(e.key==='Enter')g.click()};
+  g.onclick=async()=>{const n=cleanNum(i.value);if(!n){bad('الرقم ناقص أو زيادة. اكتبيه كامل، مثلاً ١١ رقم أوله ٠١.');return}
+    g.disabled=true;o.innerHTML='';o.append(mk('p','small','لحظة…'));
+    try{const id=await numId(n),rem=await api(id,'');if(cleanNum(i.value)!==n){o.innerHTML='';return}
+      const c=rem&&rem.q?Object.values(rem.q).filter(v=>v%16&3).length:0,here=Object.keys(done).length;o.innerHTML='';
+      const num=mk('p','',AR(n));num.style.cssText='direction:ltr;text-align:center;font-size:1.3em;font-weight:700';
+      o.append(num,mk('p','',rem?`الحساب ده موجود وعليه ${AR(c)} سؤال محلول.`:'ده رقم جديد، هنعمله حساب. اتأكدي إن الرقم صح.'));
+      if(here)o.append(mk('p','small',`والـ${AR(here)} سؤال المحلولين على الجهاز ده هيتضافوا للحساب.`));
+      const y=mk('button','btn','الرقم صح، ادخلي');o.append(y);
+      y.onclick=()=>{const r=(rem&&rem.r)||0;A={id,tail:n.slice(-3),r};sy={};
+        Q.forEach(q=>{const v=bitsOf(q.id);if(v&&!(rem&&rem.q&&rem.q[q.id]))sy[q.id]=(r+1)*16+v});
+        absorb(rem);syState='';renderAcct();refresh();sync(true)}}
+    catch(e){bad('ما عرفناش نوصل للحساب. اتأكدي من النت وجربي تاني.')}
+    finally{g.disabled=false}};
+  b.append(mk('p','small','اكتبي رقم موبايلك مرة واحدة، وحلّك يتحفظ وتلاقيه على أي جهاز تكتبي فيه نفس الرقم.'),i,g,o,mk('p','small','من غير كلمة سر: أي حد يكتب نفس الرقم هيفتح نفس الحل.'))}
+function startAcct(){if(!window.QDATA)return;$('acctPanel').hidden=false;renderAcct();sync(true);
+  addEventListener('online',()=>sync(true));
+  document.addEventListener('visibilitychange',()=>sync(!document.hidden));
+  setInterval(()=>{if(!document.hidden)sync()},60000)}
 
 /* ---------- transfer: 4 bits per question (done 2, mistake 1, saved 1) + list signature + checksum */
 function fnv(t){let h=2166136261;for(let i=0;i<t.length;i++){h^=t.charCodeAt(i);h=Math.imul(h,16777619)}return (h>>>0).toString(36)}
@@ -416,6 +495,6 @@ $('rmist').onclick=()=>start(shuffle(Q.filter(q=>mistakes.has(q.id))),'mist');
 $('fav').onclick=()=>start(Q.filter(q=>favs.has(q.id)),'fav');
 $('back').onclick=home;$('again').onclick=()=>{run=null;home()};
 bindReset();applyLook();
-(window.QDATA?Promise.resolve(window.QDATA):fetch('questions.json').then(r=>r.json())).then(d=>{Q=d;migrate();refresh()}).catch(()=>{$('selinfo').textContent='الأسئلة ما اتحمّلتش. اقفلي الصفحة وافتحيها تاني.'});
+(window.QDATA?Promise.resolve(window.QDATA):fetch('questions.json').then(r=>r.json())).then(d=>{Q=d;migrate();refresh();startAcct()}).catch(()=>{$('selinfo').textContent='الأسئلة ما اتحمّلتش. اقفلي الصفحة وافتحيها تاني.'});
 </script>
 </html>
